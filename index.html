@@ -30,7 +30,7 @@
     color:#5f6368; transition:left .2s; display:flex; align-items:center; justify-content:center; padding:0; }
   #sidebar.collapsed ~ #sidebar-toggle { left:0; border-radius:0 8px 8px 0; }
   #sidebar-toggle:hover { background:#f1f3f4; color:var(--accent); }
-  #base-switch { display:flex; background:var(--bg); border-radius:10px; padding:3px; gap:2px;
+  #base-switch { display:grid; grid-template-columns:repeat(3,1fr); background:var(--bg); border-radius:10px; padding:3px; gap:2px;
     margin:10px 18px 4px; }
   .base-switch-btn { flex:1; text-align:center; padding:7px 0; border-radius:8px; font-size:12px; color:#5f6368; cursor:pointer; user-select:none; }
   .base-switch-btn.active { background:var(--accent); color:#fff; }
@@ -302,6 +302,23 @@
       </div>
     </div>
 
+    <div class="section" id="eth-share-section">
+      <div class="section-title collapsible" data-target="eth-share-body" id="eth-share-header">
+        <span>Доля этноса в регионах <span id="eth-share-active-label" style="color:var(--accent)"></span></span>
+        <span class="chevron">▸</span>
+      </div>
+      <div class="section-body" id="eth-share-body" style="display:none;">
+        <select id="eth-share-select" class="box" style="margin-bottom:8px;">
+          <option value="">Выберите этнос…</option>
+        </select>
+        <div class="mode-row" id="eth-share-modes" style="display:none;">
+          <div class="mode-btn active" id="eth-share-mode-all" title="Регионы всех стран одним списком, по убыванию доли">Все вместе</div>
+          <div class="mode-btn" id="eth-share-mode-country" title="Сначала страны, внутри каждой её регионы">По странам</div>
+        </div>
+        <div id="eth-share-list" style="max-height:320px; overflow-y:auto;"></div>
+      </div>
+    </div>
+
     <div class="section" id="region-by-eth-section">
       <div class="section-title collapsible" data-target="region-by-eth-body" id="region-by-eth-header">
         <span>Регионы по этносам <span id="region-by-eth-active-label" style="color:var(--accent)"></span></span>
@@ -347,6 +364,8 @@
       <div class="base-switch-btn active" data-base="satellite">Спутник</div>
       <div class="base-switch-btn" data-base="streets">Схема</div>
       <div class="base-switch-btn" data-base="terrain">Рельеф</div>
+      <div class="base-switch-btn" data-base="cyclosm">CyclOSM</div>
+      <div class="base-switch-btn" data-base="opentopo">OpenTopoMap</div>
     </div>
 
     <div class="section" id="visits-stats-section" style="margin-top:18px; padding-top:14px; border-top:1px solid var(--panel-border); padding-bottom:6px; display:none;">
@@ -1156,6 +1175,26 @@ function syncEthByRegionSelect(){
     renderEthByRegionList();
     render(); resetNpList();
   }
+  syncEthShareSelect();
+}
+// "Доля этноса в регионах" — pick an ethnicity (same list/order as the other «по …» panels) and see,
+// for every region that has NPs with that ethnicity as their majority, what share of ALL the
+// region's NPs they are. View only (does not filter the map).
+let ethShareFocus = '';
+let ethShareView = 'all';          // 'all' = every region of every country in one list; 'country' = grouped by country
+const ethShareCollapsed = new Set(); // countries folded in the grouped view
+function syncEthShareSelect(){
+  const sel = document.getElementById('eth-share-select');
+  const prevValue = sel.value;
+  sel.innerHTML = '<option value="">Выберите этнос…</option>';
+  const names = allRootsByDom.filter(name => (rootDominant[name]||0) > 0);
+  names.forEach(name => {
+    const opt = document.createElement('option');
+    opt.value = name; opt.textContent = name;
+    sel.appendChild(opt);
+  });
+  if(prevValue && names.includes(prevValue)) sel.value = prevValue;
+  else if(prevValue){ sel.value = ''; ethShareFocus = ''; renderEthShare(); }
 }
 recomputeCounts();
 rebuildNpIndex();
@@ -1337,6 +1376,21 @@ const baseLayers = {
   terrain: L.layerGroup([
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
       attribution:'Tiles &copy; Esri', maxZoom:19
+    })
+  ]),
+  // CyclOSM — OSM cycling/outdoor style (OSM France servers)
+  cyclosm: L.layerGroup([
+    L.tileLayer('https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png', {
+      attribution:'<a href="https://github.com/cyclosm/cyclosm-cartocss-style/releases" title="CyclOSM - Open Bicycle render">CyclOSM</a> | Map data: &copy; OpenStreetMap contributors',
+      maxNativeZoom:20, maxZoom:20
+    })
+  ]),
+  // OpenTopoMap — topographic OSM style with contour lines (tiles only go to zoom 17,
+  // beyond that they are simply enlarged)
+  opentopo: L.layerGroup([
+    L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+      attribution:'Map data: &copy; OpenStreetMap contributors, SRTM | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)',
+      maxNativeZoom:17, maxZoom:20
     })
   ])
 };
@@ -1927,6 +1981,93 @@ document.getElementById('eth-by-region-reset').onclick = () => {
 };
 document.getElementById('eth-by-region-header').addEventListener('click', () => {
   ensureAllRegionsLoaded().then(() => renderEthByRegionList());
+});
+
+// ---------- Доля этноса в регионах ----------
+function renderEthShare(){
+  const listEl = document.getElementById('eth-share-list');
+  const modesEl = document.getElementById('eth-share-modes');
+  const labelEl = document.getElementById('eth-share-active-label');
+  listEl.innerHTML = '';
+  if(!ethShareFocus){ modesEl.style.display = 'none'; labelEl.textContent = ''; return; }
+  modesEl.style.display = 'flex';
+  labelEl.textContent = `(${ethShareFocus})`;
+  if(!REGIONS){ listEl.innerHTML = '<div class="hint">Границы регионов ещё загружаются, попробуйте через секунду…</div>'; return; }
+  const total = {}, cnt = {}; // key -> NPs in region / of them with this ethnicity as the majority
+  const info = {};            // key -> { region, country }
+  let noRegion = 0;
+  DATA.forEach(np => {
+    const r = regionOf(np), c = countryOf(np);
+    if(!r || !c){ noRegion++; return; }
+    const key = regionCountryKey(r, c);
+    info[key] = info[key] || { region: r, country: c };
+    total[key] = (total[key] || 0) + 1;
+    if(dominantKeyOf(np) === ethShareFocus) cnt[key] = (cnt[key] || 0) + 1;
+  });
+  const keys = Object.keys(cnt);
+  if(!keys.length){ listEl.appendChild(Object.assign(document.createElement('div'), { className: 'hint', textContent: 'Временно нет данных' })); return; }
+  const share = k => cnt[k] / total[k];
+  const byShare = (a, b) => (share(b) - share(a)) || (cnt[b] - cnt[a]);
+  const fmtRow = (n, m) => `${fmtNum(n)} из ${fmtNum(m)} · ${fmtPct(n/m*100)}%`;
+  const mkRow = (label, n, m, extraClass) => {
+    const row = document.createElement('div');
+    row.className = 'eth-item' + (extraClass ? ' ' + extraClass : '');
+    row.innerHTML = `<span class="eth-name" title="${label}">${label}</span><span class="eth-count">${fmtRow(n, m)}</span>`;
+    return row;
+  };
+  const frag = document.createDocumentFragment();
+  if(ethShareView === 'all'){
+    keys.sort(byShare).forEach(k => frag.appendChild(mkRow(`${info[k].region}, ${info[k].country}`, cnt[k], total[k])));
+  } else {
+    const byCountry = {};
+    keys.forEach(k => {
+      const c = info[k].country;
+      const g = byCountry[c] = byCountry[c] || { keys: [], n: 0, m: 0 };
+      g.keys.push(k); g.n += cnt[k];
+    });
+    // country total = all NPs of the country that belong to some region (same base as its regions)
+    Object.keys(total).forEach(k => { const g = byCountry[info[k].country]; if(g) g.m += total[k]; });
+    Object.keys(byCountry).sort((a, b) => (byCountry[b].n/byCountry[b].m - byCountry[a].n/byCountry[a].m) || (byCountry[b].n - byCountry[a].n)).forEach(c => {
+      const g = byCountry[c];
+      const collapsed = ethShareCollapsed.has(c);
+      const head = mkRow(`${collapsed ? '▸' : '▾'} ${c}`, g.n, g.m, 'share-country');
+      head.style.cursor = 'pointer';
+      head.style.fontWeight = '500';
+      head.addEventListener('click', () => {
+        if(ethShareCollapsed.has(c)) ethShareCollapsed.delete(c); else ethShareCollapsed.add(c);
+        renderEthShare();
+      });
+      frag.appendChild(head);
+      if(!collapsed) g.keys.sort(byShare).forEach(k => {
+        const row = mkRow(info[k].region, cnt[k], total[k]);
+        row.style.paddingLeft = '22px';
+        frag.appendChild(row);
+      });
+    });
+  }
+  listEl.appendChild(frag);
+  if(noRegion){
+    const note = document.createElement('div');
+    note.className = 'hint';
+    note.textContent = `Не учтено НП без региона: ${fmtNum(noRegion)}`;
+    listEl.appendChild(note);
+  }
+}
+function setEthShareView(v){
+  ethShareView = v;
+  document.getElementById('eth-share-mode-all').classList.toggle('active', v === 'all');
+  document.getElementById('eth-share-mode-country').classList.toggle('active', v === 'country');
+  renderEthShare();
+}
+document.getElementById('eth-share-mode-all').onclick = () => setEthShareView('all');
+document.getElementById('eth-share-mode-country').onclick = () => setEthShareView('country');
+document.getElementById('eth-share-select').addEventListener('change', e => {
+  ethShareFocus = e.target.value;
+  renderEthShare();
+  if(ethShareFocus) ensureAllRegionsLoaded().then(() => renderEthShare());
+});
+document.getElementById('eth-share-header').addEventListener('click', () => {
+  ensureAllRegionsLoaded().then(() => renderEthShare());
 });
 
 // ---------- Страна → этносы ----------
