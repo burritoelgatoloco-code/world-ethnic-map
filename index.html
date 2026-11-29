@@ -30,7 +30,7 @@
     color:#5f6368; transition:left .2s; display:flex; align-items:center; justify-content:center; padding:0; }
   #sidebar.collapsed ~ #sidebar-toggle { left:0; border-radius:0 8px 8px 0; }
   #sidebar-toggle:hover { background:#f1f3f4; color:var(--accent); }
-  #base-switch { display:grid; grid-template-columns:repeat(3,1fr); background:var(--bg); border-radius:10px; padding:3px; gap:2px;
+  #base-switch { display:grid; grid-template-columns:repeat(2,1fr); background:var(--bg); border-radius:10px; padding:3px; gap:2px;
     margin:10px 18px 4px; }
   .base-switch-btn { flex:1; text-align:center; padding:7px 0; border-radius:8px; font-size:12px; color:#5f6368; cursor:pointer; user-select:none; }
   .base-switch-btn.active { background:var(--accent); color:#fff; }
@@ -315,6 +315,7 @@
           <div class="mode-btn active" id="eth-share-mode-all" title="Регионы всех стран одним списком, по убыванию доли">Все вместе</div>
           <div class="mode-btn" id="eth-share-mode-country" title="Сначала страны, внутри каждой её регионы">По странам</div>
         </div>
+        <select id="eth-share-country" class="box" style="display:none; margin-bottom:8px;"></select>
         <div id="eth-share-list" style="max-height:320px; overflow-y:auto;"></div>
       </div>
     </div>
@@ -363,9 +364,8 @@
     <div id="base-switch">
       <div class="base-switch-btn active" data-base="satellite">Спутник</div>
       <div class="base-switch-btn" data-base="streets">Схема</div>
-      <div class="base-switch-btn" data-base="terrain">Рельеф</div>
-      <div class="base-switch-btn" data-base="cyclosm">CyclOSM</div>
       <div class="base-switch-btn" data-base="opentopo">OpenTopoMap</div>
+      <div class="base-switch-btn" data-base="terrain">Рельеф</div>
     </div>
 
     <div class="section" id="visits-stats-section" style="margin-top:18px; padding-top:14px; border-top:1px solid var(--panel-border); padding-bottom:6px; display:none;">
@@ -1182,7 +1182,7 @@ function syncEthByRegionSelect(){
 // region's NPs they are. View only (does not filter the map).
 let ethShareFocus = '';
 let ethShareView = 'all';          // 'all' = every region of every country in one list; 'country' = grouped by country
-const ethShareCollapsed = new Set(); // countries folded in the grouped view
+let ethShareCountry = '';          // country chosen in the «По странам» view
 function syncEthShareSelect(){
   const sel = document.getElementById('eth-share-select');
   const prevValue = sel.value;
@@ -1376,13 +1376,6 @@ const baseLayers = {
   terrain: L.layerGroup([
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
       attribution:'Tiles &copy; Esri', maxZoom:19
-    })
-  ]),
-  // CyclOSM — OSM cycling/outdoor style (OSM France servers)
-  cyclosm: L.layerGroup([
-    L.tileLayer('https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png', {
-      attribution:'<a href="https://github.com/cyclosm/cyclosm-cartocss-style/releases" title="CyclOSM - Open Bicycle render">CyclOSM</a> | Map data: &copy; OpenStreetMap contributors',
-      maxNativeZoom:20, maxZoom:20
     })
   ]),
   // OpenTopoMap — topographic OSM style with contour lines (tiles only go to zoom 17,
@@ -1988,7 +1981,9 @@ function renderEthShare(){
   const listEl = document.getElementById('eth-share-list');
   const modesEl = document.getElementById('eth-share-modes');
   const labelEl = document.getElementById('eth-share-active-label');
+  const countrySel = document.getElementById('eth-share-country');
   listEl.innerHTML = '';
+  countrySel.style.display = 'none';
   if(!ethShareFocus){ modesEl.style.display = 'none'; labelEl.textContent = ''; return; }
   modesEl.style.display = 'flex';
   labelEl.textContent = `(${ethShareFocus})`;
@@ -2019,6 +2014,7 @@ function renderEthShare(){
   if(ethShareView === 'all'){
     keys.sort(byShare).forEach(k => frag.appendChild(mkRow(`${info[k].region}, ${info[k].country}`, cnt[k], total[k])));
   } else {
+    // «По странам»: pick a country in the dropdown, see only its regions.
     const byCountry = {};
     keys.forEach(k => {
       const c = info[k].country;
@@ -2027,22 +2023,27 @@ function renderEthShare(){
     });
     // country total = all NPs of the country that belong to some region (same base as its regions)
     Object.keys(total).forEach(k => { const g = byCountry[info[k].country]; if(g) g.m += total[k]; });
-    Object.keys(byCountry).sort((a, b) => (byCountry[b].n/byCountry[b].m - byCountry[a].n/byCountry[a].m) || (byCountry[b].n - byCountry[a].n)).forEach(c => {
-      const g = byCountry[c];
-      const collapsed = ethShareCollapsed.has(c);
-      const head = mkRow(`${collapsed ? '▸' : '▾'} ${c}`, g.n, g.m, 'share-country');
-      head.style.cursor = 'pointer';
-      head.style.fontWeight = '500';
-      head.addEventListener('click', () => {
-        if(ethShareCollapsed.has(c)) ethShareCollapsed.delete(c); else ethShareCollapsed.add(c);
-        renderEthShare();
-      });
-      frag.appendChild(head);
-      if(!collapsed) g.keys.sort(byShare).forEach(k => {
-        const row = mkRow(info[k].region, cnt[k], total[k]);
-        row.style.paddingLeft = '22px';
-        frag.appendChild(row);
-      });
+    const countries = Object.keys(byCountry).sort((a, b) => a.localeCompare(b, 'ru'));
+    if(!byCountry[ethShareCountry]){
+      // default: the country with the most NPs of this ethnicity
+      ethShareCountry = countries.slice().sort((a, b) => byCountry[b].n - byCountry[a].n)[0];
+    }
+    countrySel.innerHTML = '';
+    countries.forEach(c => {
+      const opt = document.createElement('option');
+      opt.value = c; opt.textContent = c;
+      countrySel.appendChild(opt);
+    });
+    countrySel.value = ethShareCountry;
+    countrySel.style.display = '';
+    const g = byCountry[ethShareCountry];
+    const head = mkRow(ethShareCountry, g.n, g.m, 'share-country');
+    head.style.fontWeight = '500';
+    frag.appendChild(head);
+    g.keys.sort(byShare).forEach(k => {
+      const row = mkRow(info[k].region, cnt[k], total[k]);
+      row.style.paddingLeft = '14px';
+      frag.appendChild(row);
     });
   }
   listEl.appendChild(frag);
@@ -2061,6 +2062,10 @@ function setEthShareView(v){
 }
 document.getElementById('eth-share-mode-all').onclick = () => setEthShareView('all');
 document.getElementById('eth-share-mode-country').onclick = () => setEthShareView('country');
+document.getElementById('eth-share-country').addEventListener('change', e => {
+  ethShareCountry = e.target.value;
+  renderEthShare();
+});
 document.getElementById('eth-share-select').addEventListener('change', e => {
   ethShareFocus = e.target.value;
   renderEthShare();
