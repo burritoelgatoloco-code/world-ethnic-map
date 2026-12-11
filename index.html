@@ -2540,7 +2540,11 @@ document.getElementById('region-by-eth-header').addEventListener('click', () => 
   ensureManifestLoaded().then(() => populateRegionByEthCountrySelect());
 });
 
+// Text typed into the «Населённые пункты» search box: when set, ONLY NPs whose name contains it
+// stay on the map (and in the list), combined with every other active filter.
+var npNameQuery = ''; // var (not let) so it is safe even if a filter runs before this line executes
 function npVisible(np){
+  if(npNameQuery && !np.name.toLowerCase().includes(npNameQuery)) return false;
   if(!enabledLayers.has(np.layer)) return false;
   if(!pctVisible(np)) return false;
   if(!countryVisible(np)) return false;
@@ -2852,7 +2856,15 @@ npListEl.addEventListener('scroll', () => {
     if(renderedCount < npFiltered.length) renderNpChunk();
   }
 });
-document.getElementById('np-search').addEventListener('input', () => resetNpList());
+let npSearchTimer = null;
+document.getElementById('np-search').addEventListener('input', () => {
+  clearTimeout(npSearchTimer);
+  npSearchTimer = setTimeout(() => {
+    npNameQuery = document.getElementById('np-search').value.trim().toLowerCase();
+    render();
+    resetNpList();
+  }, 250);
+});
 
 // ---------- Add new NP: geocoder search + manual coords + ethnicity form ----------
 let pendingCoords = null; // {lat,lng}
